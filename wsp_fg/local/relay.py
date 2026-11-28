@@ -435,6 +435,8 @@ def main():
     s.add_argument("--run", required=True)
     s.add_argument("--snapshot", action="store_true")
     args = p.parse_args()
+    for stream in (sys.stdout, sys.stderr):  # remote logs hold progress bars; Windows consoles default to cp1252
+        stream.reconfigure(encoding="utf-8", errors="replace")
     b = Bridge(REPO, args.notebook, log=say)
     b.enable()
     handler = globals()[f"cmd_{args.cmd}"]
