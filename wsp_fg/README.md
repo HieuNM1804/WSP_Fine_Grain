@@ -51,6 +51,15 @@ In a new session, run cells 1 and 2, set `resume_name` in cell 7 and run it: the
 restarts with the handoff message (task + the editor's `notes.md`), and the editor is told which arrays are gone.
 Save a notebook version (Quick Save) to keep `/kaggle/working` between sessions.
 
+**A fresh editor session.** The editor never sees the setup, the notebook or anything outside the protocol. Each
+run creates a new Claude Code session with its own state folder (`<run>/claude_config`, so no history, auto-memory or
+settings from any other use of Claude Code) and an empty working folder; its system prompt is the one line in
+`harness/instructions.md`, and its first message is exactly `<run>/message.txt`. Every later message is only what the
+protocol defines: the output of its own Python run or forward pass, the handoff message every 40 turns, and notes
+from `notices/` (written only by the experimenters, or by `snapshot.py restore`). The check call in notebook cell 3
+uses a separate temporary session that the run never resumes. `turns/tNNN/prompt.txt` records exactly what the
+editor received in every turn.
+
 **Sandbox.** With bubblewrap the kernel has no network and sees only `/model`, `/practice` (seen categories) and
 `/work`. If the container refuses user namespaces, `--sandbox auto` falls back to `plain` mode: a subprocess with a
 cleared environment, CUDA hidden and the same paths as symlinks; isolation of other paths and of the network is then

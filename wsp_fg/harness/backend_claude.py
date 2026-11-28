@@ -5,6 +5,11 @@
 
 Authentication comes from the environment (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY).
 
+Isolation: every run has its own CLAUDE_CONFIG_DIR (<run>/claude_config) and an empty working folder
+(<run>/agent_cwd), so the editor starts from a new conversation with nothing but the neutral system prompt and the
+task message: no history, auto-memory, settings or sessions of any other Claude Code use, and with --system-prompt the
+CLI adds no per-machine sections (cwd, environment, git status). Later turns resume only the run's own session.
+
 Tools off: --tools "" (no built-in tools), --strict-mcp-config with an empty --mcp-config (no MCP servers),
 --safe-mode (no CLAUDE.md, skills, hooks, plugins' commands, custom agents), --disable-slash-commands, --no-chrome,
 and --system-prompt replaces Claude Code's system prompt with the neutral instructions file.
@@ -81,8 +86,15 @@ def call(prompt, session_id, resume, turn_dir, model, effort, instructions, time
          log=print, autocompact=None):
     """Run one turn. Writes events.jsonl, stderr.log, answer.md, run.json into turn_dir. Returns the run record."""
     os.makedirs(turn_dir, exist_ok=True)
-    cwd = os.path.join(os.path.dirname(os.path.dirname(turn_dir)), "agent_cwd")  # empty folder, nothing to read
+    run_dir = os.path.dirname(os.path.dirname(turn_dir))
+    cwd = os.path.join(run_dir, "agent_cwd")  # empty folder, nothing to read
     os.makedirs(cwd, exist_ok=True)
+    # A Claude Code state folder of this run only: no history, memory, settings or sessions of any other
+    # Claude Code use on this machine can reach the editor, and its sessions are not visible to anything else.
+    config_dir = os.path.join(run_dir, "claude_config")
+    os.makedirs(config_dir, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"))}
+    env.update(CLAUDE_CONFIG_DIR=config_dir, DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     waits = []
     record = None
     for attempt in range(1, retries + 1):
@@ -91,7 +103,7 @@ def call(prompt, session_id, resume, turn_dir, model, effort, instructions, time
         cmd = build_cmd(session_id, resume, model, effort, instructions, autocompact)
         t0 = time.time()
         try:
-            p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+            p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
             rc, out, err = p.returncode, p.stdout, p.stderr
         except subprocess.TimeoutExpired as exc:
             rc, out, err = -9, (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or ""), \

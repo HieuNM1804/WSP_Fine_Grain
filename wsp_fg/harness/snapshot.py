@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import common  # noqa: E402
 
 FWD_ARRAY = re.compile(r"^work/fwd_\d+/(?:.*/)?[^/]+\.npy$")
-SKIP_DIRS = {"agent_cwd", "practice_view"}
+SKIP_DIRS = {"agent_cwd", "practice_view", "claude_config"}
 
 
 def _keep(rel):
