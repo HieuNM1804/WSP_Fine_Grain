@@ -391,11 +391,13 @@ def answer(b, name, key):
         tmp.replace(resp_local)
         usage = ((record.get("audit") or {}).get("result") or {}).get("usage") or {}
         import costs
-        total = costs.summarize(str(local / "turns"), req["model"])
-        cost = ((record.get("audit") or {}).get("result") or {}).get("total_cost_usd")
+        upto = int(req["turn"][1:])
+        before = costs.summarize(str(local / "turns"), req["model"], upto_turn=upto - 1)["cost_usd"]
+        total = costs.summarize(str(local / "turns"), req["model"], upto_turn=upto)
         say(f"{req['turn']}: reply ok={record['ok']} tool_free={record['audit']['tool_free']} "
             f"{record['wall_s']} s, output tokens {usage.get('output_tokens')}, turn cost "
-            f"${cost if cost is not None else 0:.3f}; run so far ${total['cost_usd']:.2f}")
+            f"${total['cost_usd'] - before:.3f}; run so far ${total['cost_usd']:.2f} "
+            f"(token estimate ${total['cost_estimate_usd']:.2f})")
     b.upload(resp_local.read_bytes(), f"{remote_run(name)}/relay/resp_{key}.json")
 
 

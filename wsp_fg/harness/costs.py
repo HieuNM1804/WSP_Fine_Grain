@@ -1,8 +1,10 @@
 """Token use and cost of the editor's calls, from each turn's run.json (the CLI's result event).
 
-Two figures per turn: the CLI's own total_cost_usd, and an estimate from the token counts and the list prices below
+Two figures per turn: the CLI's own cost, and an estimate from the token counts and the list prices below
 (Anthropic first-party API, USD per million tokens; cache writes at 1.25x input for the 5-minute TTL and 2x for the
-1-hour TTL). The CLI figure is the one reported; the estimate is a cross-check. Subscription tokens are not billed
+1-hour TTL). The CLI's total_cost_usd is cumulative over a resumed session (each `claude -p --resume` call reports
+the session's total so far), so a turn's CLI cost is its difference from the previous call of the same session; the
+token counts are per call. The CLI figure is the one reported; the estimate is a cross-check. Subscription tokens are not billed
 per token: the figures then show what the same use would cost on the API.
 """
 import glob
@@ -45,7 +47,9 @@ def summarize(turns_dir, model, upto_turn=None):
     """Totals over the turns of a run (optionally up to and including turn number upto_turn)."""
     total = {k: 0 for k in TOKEN_KEYS}
     cli, estimate, calls, missing_cli = 0.0, 0.0, 0, 0
-    for path in sorted(glob.glob(os.path.join(turns_dir, "t*", "run.json"))):
+    session_total = {}  # session id -> cumulative CLI cost reported by its last call
+    for path in sorted(glob.glob(os.path.join(turns_dir, "t*", "run.json")),
+                       key=lambda p: int(os.path.basename(os.path.dirname(p))[1:])):
         number = int(os.path.basename(os.path.dirname(path))[1:])
         if upto_turn is not None and number > upto_turn:
             continue
@@ -60,11 +64,14 @@ def summarize(turns_dir, model, upto_turn=None):
         for k in TOKEN_KEYS:
             total[k] += u["tokens"][k]
         estimate += u["cost_estimate_usd"]
+        session = record.get("session")
         if u["cost_cli_usd"] is None:
             missing_cli += 1
             cli += u["cost_estimate_usd"]
         else:
-            cli += u["cost_cli_usd"]
+            before = session_total.get(session, 0.0) if record.get("resume") else 0.0
+            cli += max(u["cost_cli_usd"] - before, 0.0)
+            session_total[session] = u["cost_cli_usd"]
     total["input_all"] = total["input"] + total["cache_write_5m"] + total["cache_write_1h"] + total["cache_read"]
     return {"model": model, "editor_calls": calls, "tokens": total, "cost_usd": round(cli, 4),
             "cost_estimate_usd": round(estimate, 4), "calls_without_cli_cost": missing_cli,
