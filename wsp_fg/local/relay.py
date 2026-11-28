@@ -309,6 +309,19 @@ def ensure_auth(model="claude-opus-5-5"):
         os.environ["CLAUDE_CODE_OAUTH_TOKEN" if secret.startswith("sk-ant-oat") else "ANTHROPIC_API_KEY"] = secret
     if os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         say("both ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN are set; the CLI decides which one it uses")
+    for var in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        value = os.environ.get(var)
+        if not value:
+            continue
+        clean = value.strip().strip('"').strip("'")
+        if clean != value:
+            os.environ[var] = value = clean
+        bad = [c for c in value if ord(c) < 33 or ord(c) > 126]
+        say(f"{var}: {value[:10]}... ({len(value)} characters)")
+        if bad or not value.startswith("sk-ant-") or len(value) < 40 or value.endswith("..."):
+            raise SystemExit(f"{var} does not look like a real key (it should start with sk-ant-, be about 100 "
+                             "characters long and hold no spaces or control characters). Set it with "
+                             f"$env:{var} = \"<the whole key>\" and run again.")
     if _AUTH_CHECKED:
         return
     import tempfile
