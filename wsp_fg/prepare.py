@@ -146,7 +146,7 @@ def main():
         export_model(args.weights, common.MODEL_DIR)
     task_dir = os.path.join(common.TASKS_DIR, args.task)
     stats = build_practice(index, os.path.join(task_dir, "practice"))
-    split = validation_split(index.seen_categories, min(21, len(index.seen_categories) // 5))
+    split = validation_split(index.seen_categories, 21)  # as many held-out seen classes as unseen test classes
     with open(os.path.join(task_dir, "practice", "split.json"), "w") as f:
         json.dump(split, f, indent=1)
     print(f"split: {len(split['diagnosis'])} diagnosis + {len(split['validation'])} validation categories")
