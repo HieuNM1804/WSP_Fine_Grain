@@ -27,6 +27,98 @@ from src.dataset_fg import FineGrainedIndex, FineGrainedValidDataset
 SUPPORTED_BACKBONES = ("ViT-B/32", "ViT-B/16")
 
 
+def fine_grained_ranks(
+    query_features,
+    gallery_features,
+    query_groups,
+    gallery_groups,
+    query_targets,
+    chunk=4096,
+):
+    """Rank of each query's exact paired photo inside its group's gallery.
+
+    ``query_targets`` are row indices into ``gallery_features``; a query is
+    ranked only against gallery rows of the same group (the category for the
+    standard FG protocol, or a single group for a pass-wide gallery). Ranking
+    is cosine similarity, descending, with a stable sort (ties keep gallery
+    order). Returns ``(ranks, top1_rows, gallery_sizes)`` as long tensors;
+    ranks are 1-based.
+    """
+    query_features = F.normalize(query_features.float().cpu(), dim=-1)
+    gallery_features = F.normalize(gallery_features.float().cpu(), dim=-1)
+    query_groups = torch.as_tensor(query_groups).long().cpu()
+    gallery_groups = torch.as_tensor(gallery_groups).long().cpu()
+    query_targets = torch.as_tensor(query_targets).long().cpu()
+    if len(query_targets) and not gallery_groups[query_targets].eq(query_groups).all():
+        raise RuntimeError("A query's paired photo is outside its own gallery group.")
+
+    ranks = torch.zeros(len(query_features), dtype=torch.long)
+    top1 = torch.zeros(len(query_features), dtype=torch.long)
+    sizes = torch.zeros(len(query_features), dtype=torch.long)
+    for group in torch.unique(query_groups, sorted=True):
+        query_rows = torch.nonzero(query_groups.eq(group)).flatten()
+        gallery_rows = torch.nonzero(gallery_groups.eq(group)).flatten()
+        local = torch.full((len(gallery_features),), -1, dtype=torch.long)
+        local[gallery_rows] = torch.arange(len(gallery_rows))
+        current_gallery = gallery_features[gallery_rows]
+        for start in range(0, len(query_rows), chunk):
+            rows = query_rows[start:start + chunk]
+            similarities = query_features[rows] @ current_gallery.t()
+            ranking = torch.argsort(similarities, dim=-1, descending=True, stable=True)
+            hit = ranking.eq(local[query_targets[rows]][:, None])
+            ranks[rows] = hit.float().argmax(dim=-1) + 1
+            top1[rows] = gallery_rows[ranking[:, 0]]
+            sizes[rows] = len(gallery_rows)
+    return ranks, top1, sizes
+
+
+def _category_targets(query_categories, gallery_categories, query_instances, gallery_instances):
+    """Gallery row of every query's paired photo, with the 100-photo FG checks."""
+    position = {}
+    for category in torch.unique(query_categories, sorted=True):
+        gallery_mask = gallery_categories.eq(category)
+        current_gallery_ids = gallery_instances[gallery_mask]
+        if len(current_gallery_ids) != 100:
+            raise RuntimeError(
+                f"Category {int(category)} has {len(current_gallery_ids)} gallery "
+                "photos; expected exactly 100."
+            )
+        if len(torch.unique(current_gallery_ids)) != len(current_gallery_ids):
+            raise RuntimeError(f"Category {int(category)} has duplicate photo IDs.")
+        for row in torch.nonzero(gallery_mask).flatten().tolist():
+            position[(int(category), int(gallery_instances[row]))] = row
+    try:
+        return torch.tensor([
+            position[(int(c), int(i))] for c, i in zip(query_categories, query_instances)
+        ], dtype=torch.long)
+    except KeyError as missing:
+        raise RuntimeError(f"Sketch has no paired photo in the gallery: {missing}") from None
+
+
+def fine_grained_rank_metrics(
+    query_features,
+    gallery_features,
+    query_categories,
+    gallery_categories,
+    query_instances,
+    gallery_instances,
+):
+    """Per-query ranks with a per-category exact-instance gallery of 100 photos."""
+    query_categories = query_categories.long().cpu()
+    gallery_categories = gallery_categories.long().cpu()
+    query_instances = query_instances.long().cpu()
+    gallery_instances = gallery_instances.long().cpu()
+    if len(query_features) == 0:
+        raise RuntimeError("Fine-grained validation contains no sketch queries.")
+    targets = _category_targets(
+        query_categories, gallery_categories, query_instances, gallery_instances
+    )
+    ranks, _, _ = fine_grained_ranks(
+        query_features, gallery_features, query_categories, gallery_categories, targets
+    )
+    return ranks
+
+
 def fine_grained_accuracy(
     query_features,
     gallery_features,
@@ -36,49 +128,14 @@ def fine_grained_accuracy(
     gallery_instances,
 ):
     """Micro Acc@1/Acc@5 with a per-category exact-instance gallery."""
-    query_features = F.normalize(query_features.float().cpu(), dim=-1)
-    gallery_features = F.normalize(gallery_features.float().cpu(), dim=-1)
-    query_categories = query_categories.long().cpu()
-    gallery_categories = gallery_categories.long().cpu()
-    query_instances = query_instances.long().cpu()
-    gallery_instances = gallery_instances.long().cpu()
-
-    top1 = 0
-    top5 = 0
-    query_count = 0
-    for category in torch.unique(query_categories, sorted=True):
-        query_mask = query_categories.eq(category)
-        gallery_mask = gallery_categories.eq(category)
-        current_queries = query_features[query_mask]
-        current_gallery = gallery_features[gallery_mask]
-        current_targets = query_instances[query_mask]
-        current_gallery_ids = gallery_instances[gallery_mask]
-        if len(current_gallery) != 100:
-            raise RuntimeError(
-                f"Category {int(category)} has {len(current_gallery)} gallery "
-                "photos; expected exactly 100."
-            )
-        if len(torch.unique(current_gallery_ids)) != len(current_gallery_ids):
-            raise RuntimeError(f"Category {int(category)} has duplicate photo IDs.")
-
-        similarities = current_queries @ current_gallery.t()
-        ranking = torch.argsort(
-            similarities,
-            dim=-1,
-            descending=True,
-            stable=True,
-        )
-        retrieved_ids = current_gallery_ids[ranking[:, :5]]
-        matches = retrieved_ids.eq(current_targets[:, None])
-        top1 += int(matches[:, 0].sum().item())
-        top5 += int(matches.any(dim=-1).sum().item())
-        query_count += len(current_queries)
-
-    if query_count == 0:
-        raise RuntimeError("Fine-grained validation contains no sketch queries.")
+    ranks = fine_grained_rank_metrics(
+        query_features, gallery_features, query_categories,
+        gallery_categories, query_instances, gallery_instances,
+    )
+    count = len(ranks)
     return (
-        torch.tensor(top1 / query_count, dtype=torch.float32),
-        torch.tensor(top5 / query_count, dtype=torch.float32),
+        torch.tensor(int(ranks.eq(1).sum()) / count, dtype=torch.float32),
+        torch.tensor(int(ranks.le(5).sum()) / count, dtype=torch.float32),
     )
 
 
@@ -162,7 +219,7 @@ def evaluate_fine_grained(clip_model, args, device):
     photo_features, photo_categories, photo_instances = encode_images(
         clip_model, _loader(photo_set, args, device), device, "FG photos"
     )
-    acc1, acc5 = fine_grained_accuracy(
+    ranks = fine_grained_rank_metrics(
         sketch_features,
         photo_features,
         sketch_categories,
@@ -170,15 +227,32 @@ def evaluate_fine_grained(clip_model, args, device):
         sketch_instances,
         photo_instances,
     )
-    print(f"[fine-grained] Acc@1: {acc1.item():.4f}, Acc@5: {acc5.item():.4f}")
+    count = len(ranks)
+    acc1 = int(ranks.eq(1).sum()) / count
+    acc5 = int(ranks.le(5).sum()) / count
+    acc10 = int(ranks.le(10).sum()) / count
+    mrr = float((1.0 / ranks.double()).mean())
+    per_category = {}
+    for category_id, category in enumerate(index.unseen_categories):
+        mask = sketch_categories.eq(category_id)
+        per_category[category] = {
+            "queries": int(mask.sum()),
+            "acc1": float(ranks[mask].eq(1).double().mean()),
+            "acc5": float(ranks[mask].le(5).double().mean()),
+        }
+    print(f"[fine-grained] Acc@1: {acc1:.4f}, Acc@5: {acc5:.4f}, MRR: {mrr:.4f}")
     return {
         "root": str(Path(args.root).resolve()),
         "unseen_classes": index.unseen_categories,
         "queries": len(sketch_features),
         "gallery": len(photo_features),
         "gallery_per_query": 100,
-        "acc1": acc1.item(),
-        "acc5": acc5.item(),
+        "acc1": acc1,
+        "acc5": acc5,
+        "acc10": acc10,
+        "mrr": mrr,
+        "mean_rank": float(ranks.double().mean()),
+        "per_category": per_category,
     }
 
 

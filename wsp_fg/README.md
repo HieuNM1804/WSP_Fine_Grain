@@ -1,0 +1,95 @@
+# WSP-FG: an LLM edits CLIP ViT-B/32's weights for fine-grained ZS-SBIR
+
+A harness in the style of *Sparks of Weight Space Programming*,
+[Experiment 8](https://github.com/RikiyaT/lm_understand-logs/tree/main/exp8_math), ported from
+[HieuNM1804/WSP](https://github.com/HieuNM1804/WSP) (category-level ZS-SBIR) to the **fine-grained** task and to
+**Kaggle**. An editor LLM (Claude Opus 5.5, effort `xhigh`, through Claude Code with every tool switched off) reads
+the weights of CLIP's image encoder and edits them directly, with no training and no gradients. Its only actions are
+one ```python block per reply (a persistent CPU kernel) or one ```forward block (a GPU forward pass, counted against
+the budget).
+
+| | Exp 8 (logs) | WSP (category) | This harness |
+|---|---|---|---|
+| Editor | `gpt-6-astra` via Codex, tools off | `gpt-6.2-astra` max via Codex | `claude-opus-5-5` at `xhigh` via Claude Code, tools off, audited per turn |
+| Network | Qwen3.5-0.8B | CLIP ViT-B/32 | CLIP ViT-B/32 (`ViT-B-32.pt`), every tensor editable, checks: shape and finite values |
+| Practice data | GSM8K / MATH train | seen Sketchy-Ext categories | the 104 **seen** Sketchy Basic categories: 10,400 photos (100 per category) and 57,587 sketches, each tied to its own photo |
+| Forward pass | `generate` / `teacher_forced` | `retrieve` (mAP@200) / `read` / `stats` | `retrieve` (rank of each sketch's own photo among the photos of its category: acc@1, acc@5, mrr, paired SE over queries and categories) / `read` / `stats` |
+| Evaluation | MATH-500, GSM8K... | Sketchy-Ext split 2, mAP@200 | the 21 unseen categories of `src/data_config.py` (12,694 sketches, 2,100 photos): **Acc@1 / Acc@5**, each sketch ranked against the 100 photos of its category, by `src/infer_raw_clip.py`; never shown to the editor |
+| Machine | rented GPU node | Colab / WSL | Kaggle notebook (GPU), runs in the background, snapshots to `/kaggle/working` |
+
+The task prompt is [tasks/sketchy_fg/message.txt](tasks/sketchy_fg/message.txt) (`fg-v1`). It keeps the structure and
+rules of the WSP `sbir-v3` prompt (itself Exp 8's v3), with EXPLAIN EVERY STEP from turn 1, and replaces the goal,
+background, data, metric and pass descriptions with instance-level ones.
+
+## Run on Kaggle
+
+Open [`../kaggle.ipynb`](../kaggle.ipynb) in a Kaggle GPU notebook with Internet on and the dataset
+`b20dccn616nguynhutun/sketchy-fg` attached (mounted at `/kaggle/input/datasets/b20dccn616nguynhutun/sketchy-fg`).
+Add the Kaggle secret `CLAUDE_CODE_OAUTH_TOKEN` (create it locally with `claude setup-token`) or `ANTHROPIC_API_KEY`;
+add `GITHUB_TOKEN` only to publish results. Then run the cells in order:
+
+1. clone or update this repository in `/root/wsp/WSP_Fine_Grain`;
+2. `setup_kaggle.sh`: bubblewrap if the container allows it, the Claude Code CLI in `.kaggle-tools/`, `ViT-B-32.pt`
+   (SHA-256 checked), `prepare.py` (exports `model/`, writes `tasks/sketchy_fg/practice/` and `task.json`, checks the
+   official Sketchy Basic counts) and the unit tests;
+3. one short tool-free call to check the editor;
+4. the unedited baseline on the unseen split (`eval/unedited_sketchy_fg/result.json`);
+5. a background run (`run_kaggle.sh`); 6. monitoring; 7. resume; 8. stop; 9. result bundle and publishing.
+
+Equivalent shell commands from the repository root:
+
+```bash
+bash wsp_fg/setup_kaggle.sh /kaggle/input/datasets/b20dccn616nguynhutun/sketchy-fg
+python wsp_fg/eval/evaluate_edit.py --original
+bash wsp_fg/run_kaggle.sh --task wsp_fg/tasks/sketchy_fg --run wsp_fg/runs/<run> --budget 50
+bash wsp_fg/run_kaggle.sh --run wsp_fg/runs/<run> --resume
+```
+
+**Session limits.** A Kaggle GPU session ends after at most 12 hours. After every forward pass and every 10 turns the
+driver writes `/kaggle/working/wsp_snapshots/<run>.tar.gz` (the run folder without the `.npy` arrays of earlier passes).
+In a new session, run cells 1 and 2, set `resume_name` in cell 7 and run it: the snapshot is restored, the conversation
+restarts with the handoff message (task + the editor's `notes.md`), and the editor is told which arrays are gone.
+Save a notebook version (Quick Save) to keep `/kaggle/working` between sessions.
+
+**Sandbox.** With bubblewrap the kernel has no network and sees only `/model`, `/practice` (seen categories) and
+`/work`. If the container refuses user namespaces, `--sandbox auto` falls back to `plain` mode: a subprocess with a
+cleared environment, CUDA hidden and the same paths as symlinks; isolation of other paths and of the network is then
+a rule of the prompt (as for Exp 8's rules that cannot be enforced technically), and the mode is recorded in
+`config.json` and `loop.log`. Plain mode allows one run per machine at a time.
+
+## Layout
+
+```
+prepare.py                 export model/ and tasks/sketchy_fg/{practice/,task.json} (seen categories only)
+common.py                  paths, model building with edits (shared by the GPU side)
+harness/driver.py          turn loop, rules, state, logs, handoffs, notices, checkpoints, snapshots, final export
+harness/backend_claude.py  one tool-free Claude Code call per turn + audit
+harness/kernel_client.py   sandboxed persistent kernel (bwrap or plain), timeouts, restarts, memory watchdog
+harness/sandbox_lib/       kernel.py, prelude.py (NAMES, load, save_edit, ...), edit_rules.py (shared with GPU side)
+harness/forward.py         GPU forward-pass tool: retrieve (FG ranks), read, stats
+harness/snapshot.py        resumable run snapshots (save / restore)
+harness/export_readable.py runs/<run>/readable/ in the format of the released p50c/readable
+harness/resources.py       RAM / GPU / disk checks, watchdog floor, OOM-first and nice for our processes
+eval/evaluate_edit.py      unseen-split score of an edit (src/infer_raw_clip.py, unchanged protocol)
+publish_results.py         result.zip of a completed run, pushed to the branch results/<run>
+setup_kaggle.sh, run_kaggle.sh
+runs/<run>/                one run, same files as the released logs (see harness/driver.py docstring)
+```
+
+## Forward passes
+
+`retrieve` selects photos and the sketches of those photos (`photos_per_category`, `sketches_per_photo`, fixed
+subsets) or explicit id lists in which every sketch's own photo is present. With the default `"gallery": "category"`
+each sketch is ranked against the photos of its own category in the pass, exactly as in the evaluation;
+`"gallery": "all"` ranks it against every photo of the pass. With `"model": "both"` it returns the paired difference
+edited - original in acc@1, acc@5 and mrr with standard errors over queries and categories. Every pass also writes the
+embeddings, ln_post features, optional residual/MLP activations, `per_query.csv` (rank and top-1 photo per model) and
+`per_category.csv`. `read` and `stats` are unchanged from WSP, with the FG selection keys.
+
+**Checkpoints.** When pass 10 and 25 complete, the edit that pass measured is copied to `checkpoints/pass_0kk/` and
+scored on the unseen split (`eval/<run>/pass_0kk.json`); the submitted edit is scored as `eval/<run>/final.json`. None
+of these scores is shown to the editor.
+
+**Rules that cannot be enforced technically** (stated in the prompt, as in Exp 8): no training or iterative fitting
+into weights; no simulating the encoder in the kernel, including scoring transformed embeddings in place of a forward
+pass; no use of the evaluation categories. Read `explanations.md` and `tool_calls.jsonl` to audit them.

@@ -1,5 +1,11 @@
 # WSP Fine-Grained ZS-SBIR
 
+**Weight Space Programming (WSP) for fine-grained ZS-SBIR:** [`wsp_fg/`](wsp_fg/README.md) is a harness in which
+Claude Opus 5.5 (effort `xhigh`) edits CLIP ViT-B/32's weights directly, with no training, to improve Acc@1/Acc@5 on
+the unseen Sketchy categories. It runs on Kaggle through [`kaggle.ipynb`](kaggle.ipynb).
+
+## Raw CLIP baseline
+
 Training-free fine-grained zero-shot sketch-based image retrieval with the
 original OpenAI CLIP weights (ViT-B/32 by default). No prompt learning, no
 training: the image encoder is loaded with its official weights, frozen, and

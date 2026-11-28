@@ -1,9 +1,37 @@
+# Python and tooling caches
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.vscode/
+.jupyter-agent-bridge/
+.colab_bridge/
+.kaggle-tools/
+node_modules/
 
-# Downloaded archives and partial browser downloads
-*.crdownload
+# Secrets
+.env
+**/kaggle*.json
+**/*credentials*.json
+
+# Datasets, archives, partial downloads and weights
+/photo/
+/sketch/
+/data/
 *.zip
+*.crdownload
+*.tar.gz
+*.pt
+*.pth
 
 # Inference outputs
 raw_clip_results/
+
+# WSP-FG generated files (rebuilt by wsp_fg/prepare.py or written by runs)
+/wsp_fg/model/
+/wsp_fg/runs/
+/wsp_fg/tasks/*/task.json
+/wsp_fg/tasks/*/practice/
+/wsp_fg/eval/*
+!/wsp_fg/eval/evaluate_edit.py
+!/wsp_fg/eval/unedited_*/
