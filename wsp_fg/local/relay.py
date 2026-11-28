@@ -300,7 +300,21 @@ def ensure_auth(model="claude-opus-5-5"):
     give an Anthropic API key (ANTHROPIC_API_KEY, sk-ant-api...) or a subscription token (CLAUDE_CODE_OAUTH_TOKEN
     from `claude setup-token`, sk-ant-oat...). They are used only on this machine."""
     global _AUTH_CHECKED
-    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
+    auth_vars = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+    # Your own Claude Code may reach the API through settings.json (for example a third-party gateway:
+    # ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN). The run's fresh state folder does not read that file, so its
+    # ANTHROPIC_* environment entries that this shell does not set are carried over; nothing else of your
+    # configuration is (no memory, history, hooks or other settings).
+    settings = Path.home() / ".claude" / "settings.json"
+    try:
+        env = json.loads(settings.read_text(encoding="utf-8")).get("env") or {}
+    except (OSError, json.JSONDecodeError):
+        env = {}
+    carried = {k: str(v) for k, v in env.items() if k.startswith("ANTHROPIC_") and v and not os.environ.get(k)}
+    if carried:
+        os.environ.update(carried)
+        say(f"using {sorted(carried)} from {settings}")
+    if not any(os.environ.get(v) for v in auth_vars):
         secret = getpass("Anthropic API key (sk-ant-api...) or Claude subscription token (sk-ant-oat...), "
                          "input hidden: ").strip()
         if not secret:
@@ -309,7 +323,13 @@ def ensure_auth(model="claude-opus-5-5"):
         os.environ["CLAUDE_CODE_OAUTH_TOKEN" if secret.startswith("sk-ant-oat") else "ANTHROPIC_API_KEY"] = secret
     if os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         say("both ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN are set; the CLI decides which one it uses")
-    for var in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+    gateway = os.environ.get("ANTHROPIC_BASE_URL")
+    if gateway:
+        say(f"API endpoint: {gateway} (a gateway: its prices may differ from the list prices used for costs)")
+    if os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        say("both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set; remove the one your provider does not use "
+            "(Remove-Item Env:ANTHROPIC_API_KEY) if the test call fails")
+    for var in auth_vars:
         value = os.environ.get(var)
         if not value:
             continue
@@ -317,11 +337,12 @@ def ensure_auth(model="claude-opus-5-5"):
         if clean != value:
             os.environ[var] = value = clean
         bad = [c for c in value if ord(c) < 33 or ord(c) > 126]
-        say(f"{var}: {value[:10]}... ({len(value)} characters)")
-        if bad or not value.startswith("sk-ant-") or len(value) < 40 or value.endswith("..."):
-            raise SystemExit(f"{var} does not look like a real key (it should start with sk-ant-, be about 100 "
-                             "characters long and hold no spaces or control characters). Set it with "
-                             f"$env:{var} = \"<the whole key>\" and run again.")
+        say(f"{var}: {value[:6]}... ({len(value)} characters)")
+        anthropic_key = not gateway and var != "ANTHROPIC_AUTH_TOKEN"
+        if bad or value.endswith("...") or len(value) < 20 or (anthropic_key and not value.startswith("sk-ant-")):
+            raise SystemExit(f"{var} does not look like a real key (no spaces or control characters; an Anthropic "
+                             "key starts with sk-ant-; a third-party key also needs ANTHROPIC_BASE_URL). Set it "
+                             f"with $env:{var} = \"<the whole key>\" and run again.")
     if _AUTH_CHECKED:
         return
     import tempfile
