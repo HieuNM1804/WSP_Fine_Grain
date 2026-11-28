@@ -20,8 +20,10 @@ that notebook while a run is served (the bridge needs an idle kernel).
   python wsp_fg/local/relay.py fetch --run <name> [--snapshot]
   python wsp_fg/local/relay.py stop --run <name>
 
-Authentication: CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY in the environment, or typed
-into a hidden prompt when the relay starts. It is used only on this machine and never sent to Kaggle.
+Authentication: ANTHROPIC_API_KEY (a paid API key, sk-ant-api...) or CLAUDE_CODE_OAUTH_TOKEN (a subscription token
+from `claude setup-token`, sk-ant-oat...) in the environment, or typed into a hidden prompt when the relay starts (the
+kind is recognized from its prefix). A test call in a throwaway session checks it before any editor turn. It is used
+only on this machine and never sent to Kaggle.
 """
 import argparse
 import json
@@ -288,13 +290,42 @@ def remote_state(b, name):
     """)
 
 
-def ensure_auth():
-    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or os.environ.get("ANTHROPIC_API_KEY"):
+_AUTH_CHECKED = False
+
+
+def ensure_auth(model="claude-opus-5-5"):
+    """Credentials for the editor's CLI, then one tiny call in a throwaway session to check them (once per process).
+
+    Each run uses a fresh Claude Code state folder, so a login stored in your own ~/.claude is not available:
+    give an Anthropic API key (ANTHROPIC_API_KEY, sk-ant-api...) or a subscription token (CLAUDE_CODE_OAUTH_TOKEN
+    from `claude setup-token`, sk-ant-oat...). They are used only on this machine."""
+    global _AUTH_CHECKED
+    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
+        secret = getpass("Anthropic API key (sk-ant-api...) or Claude subscription token (sk-ant-oat...), "
+                         "input hidden: ").strip()
+        if not secret:
+            raise SystemExit("Credentials are needed: each run uses a fresh Claude Code state folder, without your "
+                             "login.")
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN" if secret.startswith("sk-ant-oat") else "ANTHROPIC_API_KEY"] = secret
+    if os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        say("both ANTHROPIC_API_KEY and CLAUDE_CODE_OAUTH_TOKEN are set; the CLI decides which one it uses")
+    if _AUTH_CHECKED:
         return
-    token = getpass("CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token` (input hidden): ").strip()
-    if not token:
-        raise SystemExit("A token is needed: each run uses a fresh Claude Code state folder, without your login.")
-    os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    import tempfile
+    import backend_claude
+    with tempfile.TemporaryDirectory(prefix="wsp-auth-") as d:
+        rec = backend_claude.call("Reply with the single word OK.", backend_claude.new_session_id(), False,
+                                  os.path.join(d, "turns", "t000"), model, "low", "Answer the user's request.",
+                                  timeout=300, retries=1, log=say)
+    if not rec["ok"]:
+        result = (rec.get("audit") or {}).get("result") or {}
+        raise SystemExit(f"The editor's CLI could not answer a test call (rc {rec['rc']}): "
+                         f"{(rec.get('answer') or '')[:200]} {rec.get('stderr_tail', '')[-500:]} {result}. "
+                         "Check the key or token.")
+    say(f"credentials ok ({'API key' if os.environ.get('ANTHROPIC_API_KEY') else 'subscription token'}; "
+        f"test call answered by {((rec['audit'] or {}).get('init') or {}).get('model')}, "
+        f"tool_free={rec['audit']['tool_free']})")
+    _AUTH_CHECKED = True
 
 
 def answer(b, name, key):
