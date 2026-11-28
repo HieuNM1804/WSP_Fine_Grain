@@ -39,7 +39,6 @@ from clip import clip as clip_lib  # noqa: E402
 from src.dataset_fg import load_image, normal_transform  # noqa: E402
 from src.infer_raw_clip import fine_grained_ranks  # noqa: E402
 
-LIMITS = {"read_images": 16384, "read_texts": 4096, "attn_images": 256}
 N_RESIDUAL, N_BLOCKS = 13, 12
 WIDTH, MLP_WIDTH, EMBED, TOKENS = 768, 3072, 512, 50
 BATCH = int(os.environ.get("WSP_FORWARD_BATCH", "256"))
@@ -604,8 +603,6 @@ def read(ctx, request, out_dir, device):
     texts = request.get("texts", [])
     if not isinstance(images, list) or not isinstance(texts, list) or not (images or texts):
         raise RequestError("give 'images' (practice ids or /work files) and/or 'texts' (strings)")
-    if len(images) > LIMITS["read_images"] or len(texts) > LIMITS["read_texts"]:
-        raise RequestError(f"at most {LIMITS['read_images']} images and {LIMITS['read_texts']} texts per read pass")
     if not all(isinstance(t, str) for t in texts):
         raise RequestError("'texts' must be strings")
     ret = request.get("return", {}) or {}
@@ -616,8 +613,6 @@ def read(ctx, request, out_dir, device):
                                               ["cls", "summary", "patch", "all"])
     attn_blocks = int_list(ret.get("attn_blocks", []), "return.attn_blocks", 0, N_BLOCKS - 1)
     text_residual = int_list(ret.get("text_residual", []), "return.text_residual", 1, 12)
-    if attn_blocks and len(images) > LIMITS["attn_images"]:
-        raise RequestError(f"attention probabilities for at most {LIMITS['attn_images']} images")
     items = []
     for im in images:
         if not isinstance(im, str):
