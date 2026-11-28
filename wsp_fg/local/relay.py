@@ -356,7 +356,9 @@ def ensure_auth(model="claude-opus-5-5"):
         raise SystemExit(f"The editor's CLI could not answer a test call (rc {rec['rc']}): "
                          f"{(rec.get('answer') or '')[:200]} {rec.get('stderr_tail', '')[-500:]} {result}. "
                          "Check the key or token.")
-    say(f"credentials ok ({'API key' if os.environ.get('ANTHROPIC_API_KEY') else 'subscription token'}; "
+    kind = ("API key" if os.environ.get("ANTHROPIC_API_KEY") else
+            "gateway token" if os.environ.get("ANTHROPIC_AUTH_TOKEN") else "subscription token")
+    say(f"credentials ok ({kind}; "
         f"test call answered by {((rec['audit'] or {}).get('init') or {}).get('model')}, "
         f"tool_free={rec['audit']['tool_free']})")
     _AUTH_CHECKED = True

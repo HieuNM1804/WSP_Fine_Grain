@@ -143,6 +143,8 @@ def call(prompt, session_id, resume, turn_dir, model, effort, instructions, time
         if ok or refused:
             break
         wait = [60, 300, 900, 1800][min(attempt - 1, 3)]
+        if not resume and "already in use" in err:
+            wait = 0  # an earlier failed call claimed this session id: retry at once with a new one
         log(f"{os.path.basename(turn_dir)} attempt {attempt}: claude failure (rc {rc}); waiting {wait} s; "
             f"result {json.dumps((result or {}).get('result'))[:300]} stderr {err[-300:]!r}")
         waits.append(wait)
