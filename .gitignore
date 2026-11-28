@@ -1,8 +1,9 @@
 __pycache__/
 *.py[cod]
 
-# Partial browser downloads
+# Downloaded archives and partial browser downloads
 *.crdownload
+*.zip
 
 # Inference outputs
 raw_clip_results/
