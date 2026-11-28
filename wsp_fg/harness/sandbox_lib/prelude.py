@@ -18,6 +18,9 @@ DTYPES = {t["name"]: t["model_dtype"] for t in ARCH["tensors"]}
 EDITABLE = list(NAMES)  # every tensor can be edited
 VISUAL = [n for n in NAMES if _affects_retrieval(n)]  # the image encoder: the only tensors the retrieval uses
 CATEGORIES = json.load(open(PRACTICE + "/categories.json"))
+_SPLIT = json.load(open(PRACTICE + "/split.json")) if os.path.exists(PRACTICE + "/split.json") else {}
+DIAGNOSIS = _SPLIT.get("diagnosis", list(CATEGORIES))  # categories for analysis and for developing edits
+VALIDATION = _SPLIT.get("validation", [])              # the held-out validation categories
 
 
 def load_original(name):

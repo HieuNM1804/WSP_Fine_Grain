@@ -12,6 +12,7 @@ The practice set is the seen part of FineGrainedIndex (src/dataset_fg.py): every
   python wsp_fg/prepare.py --root /kaggle/input/datasets/b20dccn616nguynhutun/sketchy-fg
 """
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -118,6 +119,15 @@ def build_practice(index, out_dir):
     return stats
 
 
+def validation_split(categories, count=21):
+    """A fixed held-out validation set of practice categories (the same on every machine): the `count` categories with
+    the smallest SHA-256 of "wsp-fg-validation/<category>"."""
+    ranked = sorted(categories, key=lambda c: hashlib.sha256(f"wsp-fg-validation/{c}".encode()).hexdigest())
+    validation = sorted(ranked[:count])
+    return {"validation": validation, "diagnosis": sorted(set(categories) - set(validation)),
+            "rule": f"the {count} practice categories with the smallest sha256('wsp-fg-validation/<category>')"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", required=True, help="Sketchy Basic root with sketch/ and photo/")
@@ -136,6 +146,10 @@ def main():
         export_model(args.weights, common.MODEL_DIR)
     task_dir = os.path.join(common.TASKS_DIR, args.task)
     stats = build_practice(index, os.path.join(task_dir, "practice"))
+    split = validation_split(index.seen_categories, min(21, len(index.seen_categories) // 5))
+    with open(os.path.join(task_dir, "practice", "split.json"), "w") as f:
+        json.dump(split, f, indent=1)
+    print(f"split: {len(split['diagnosis'])} diagnosis + {len(split['validation'])} validation categories")
     unseen_sketches = sum(len(index.sketches_by_category[c]) for c in unseen)
     task = {"name": args.task, "dataset": "sketchy_2", "protocol": "fine-grained", "root": str(index.root),
             "weights": os.path.abspath(args.weights), "unseen_categories": unseen,

@@ -17,7 +17,7 @@ OUTCOME_FIELDS = (
     "dataset", "unseen_classes", "num_sketches", "num_photos", "acc@1", "acc@5", "acc@10", "mrr", "mean_rank",
 )
 RUN_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
-EVALUATION = re.compile(r"final|pass_[0-9]+")
+EVALUATION = re.compile(r"(?:final|pass_[0-9]+)(?:_val)?")
 TURN_ID = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I)
 TOKEN = re.compile(
     r"\b(?:gh[pousr]_[a-zA-Z0-9_]{20,}|github_pat_[a-zA-Z0-9_]{20,}|sk-[a-zA-Z0-9_-]{20,}|"
@@ -38,7 +38,7 @@ MEMBER = re.compile(
     r"(?:summary\.json|model/arch\.json|message_budget[0-9]+\.txt|final_answer_pass_[0-9]+\.md|"
     r"turns/t[0-9]+/(?:prompt\.txt|answer\.md|events\.jsonl|run\.json)|"
     r"requests/fwd_[0-9]+\.(?:json\.claimed|done\.json)|"
-    r"eval/(?:unedited|final|pass_[0-9]+)\.json|"
+    r"eval/(?:unedited(?:_val)?|(?:final|pass_[0-9]+)(?:_val)?)\.json|"
     r"checkpoints/pass_[0-9]+/(?:info\.json|notes\.md|final_answer_pass_[0-9]+\.md)|"
     r"(?:checkpoints/pass_[0-9]+/)?edit/(?:manifest\.json|tensors/[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)*\.npy))"
 )
@@ -137,7 +137,9 @@ def archive_files(run, summary):
             yield f"eval/{path.name}", path
     baseline = eval_root / f"unedited_{summary['task']}" / "result.json"
     arch = ROOT / "wsp_fg" / "model" / "arch.json"
-    for name, path in (("eval/unedited.json", baseline), ("model/arch.json", arch)):
+    baseline_val = eval_root / f"unedited_{summary['task']}_val" / "result.json"
+    for name, path in (("eval/unedited.json", baseline), ("eval/unedited_val.json", baseline_val),
+                       ("model/arch.json", arch)):
         if path.is_file() and path.resolve() == path:
             yield name, path
 

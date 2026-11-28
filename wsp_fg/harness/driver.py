@@ -45,7 +45,7 @@ from publish_results import archive_run, source_revision  # noqa: E402
 
 GPU_PYTHON = os.environ.get("WSP_GPU_PYTHON", sys.executable)
 BACKENDS = {"claude-code": backend_claude, "relay": backend_relay}
-PROMPT_VERSION = "fg-v1"
+PROMPT_VERSION = "fg-v2"
 METRIC_KEYS = ("acc@1", "acc@5", "acc@10", "mrr", "mean_rank")
 BLOCK_RE = re.compile(r"```(python|forward)[ \t]*\n(.*?)```", re.S)
 ANY_FENCE_RE = re.compile(r"```[^\n]*\n.*?```", re.S)
@@ -80,6 +80,9 @@ class Run:
                              max_out=self.cfg.get("max_output_chars", 10_000))
         self.checkpoints = sorted(int(x) for x in str(self.cfg.get("checkpoints", "")).split(",") if x.strip())
         self.eval_dir = os.path.join(common.EVAL_DIR, os.path.basename(self.dir))
+        for entry in os.listdir(common.EVAL_DIR):  # scores: root-only, out of reach of the editor's kernel
+            if os.path.isdir(os.path.join(common.EVAL_DIR, entry)):
+                os.chmod(os.path.join(common.EVAL_DIR, entry), 0o700)
 
     # ------------------------------------------------------------------ bookkeeping
     def log(self, text):
@@ -204,6 +207,7 @@ class Run:
                          "retrying in 5 minutes (not counted)")
                 time.sleep(300)
             summary.setdefault("s", round(time.time() - t0, 1))
+        self.kernel.fix_ownership()
         self.tool_log({"kind": "forward", "turn": s["turn"] + 1, "request": k, "ok": summary.get("ok"),
                        "s": summary.get("s"), "code": text, "out": json.dumps(summary)})
         if not summary.get("ok"):
@@ -285,33 +289,51 @@ class Run:
         if self.cfg.get("eval_checkpoints", True):
             self.evaluate(os.path.join(d, "edit", "tensors"), label)
 
+    def score_log(self, text):
+        """Scores go only to the root-only evaluation folder, never to the run folder the editor's kernel can reach."""
+        with open(os.path.join(self.eval_dir, "scores.log"), "a") as f:
+            f.write(f"[{now()}] {text}\n")
+
     def evaluate(self, edit_dir, label):
-        os.makedirs(self.eval_dir, exist_ok=True)
-        out = os.path.join(self.eval_dir, f"{label}.json")
+        """Score an edit on the unseen test split and on the held-out validation split of the practice set. The
+        results (eval/<run>/<label>.json and <label>_val.json) are never shown to the editor."""
+        os.makedirs(self.eval_dir, mode=0o700, exist_ok=True)
+        os.chmod(self.eval_dir, 0o700)
+        results = {}
+        for split, suffix in (("test", ""), ("val", "_val")):
+            results[split] = self.evaluate_split(edit_dir, label, split, suffix)
+        self.log(f"eval {label}: test and validation scores written to the evaluation folder (not shown to the "
+                 "editor)")
+        return results["test"]
+
+    def evaluate_split(self, edit_dir, label, split, suffix):
+        out = os.path.join(self.eval_dir, f"{label}{suffix}.json")
+        name = "test (unseen)" if split == "test" else "validation (held-out seen)"
         if not [f for f in os.listdir(edit_dir) if f.endswith(".npy")]:
-            base = os.path.join(common.EVAL_DIR, f"unedited_{self.task['name']}", "result.json")
+            base = os.path.join(common.EVAL_DIR, f"unedited_{self.task['name']}{suffix}", "result.json")
             result = dict(json.load(open(base)) if os.path.exists(base) else {}, run=os.path.basename(self.dir),
                           label=label, note="no edit at this point: identical to the unedited model")
             with open(out, "w") as f:
                 json.dump(result, f, indent=1)
-            self.log(f"eval {label}: no edit (unedited model)")
+            self.score_log(f"{label} {name}: no edit (unedited model)")
             return result
         t0, waited = time.time(), 0.0
-        for attempt in range(1, 7):  # the GPU is shared: an out-of-memory failure is retried
+        for attempt in range(1, 7):  # any crash of the eval job (OOM, DataLoader worker IPC) is retried
             waited += resources.wait_for(self.cfg["forward_ram_gb"], self.cfg["forward_gpu_gb"], gpu=self.cfg["gpu"],
                                          log=self.log, what=f"the evaluation of {label}")
             result = self.run_gpu_job([os.path.join(common.EVAL_DIR, "evaluate_edit.py"), "--task", self.task_dir,
-                                       "--edit-dir", edit_dir, "--name", f"{os.path.basename(self.dir)}/{label}",
+                                       "--split", split, "--edit-dir", edit_dir,
+                                       "--name", f"{os.path.basename(self.dir)}/{label}{suffix}",
                                        "--workers", str(self.cfg.get("eval_workers", 4)),
                                        "--test_batch_size", str(self.cfg.get("eval_batch_size", 256)),
                                        "--out", out], out, 3 * 3600)
-            if result.get("ok", True):  # any crash of the eval job (OOM, DataLoader worker IPC) is retried
+            if result.get("ok", True):
                 break
-            self.log(f"eval {label} attempt {attempt}: failed ({str(result.get('error'))[:120]}); retrying in 5 minutes")
+            self.log(f"eval {label} {split} attempt {attempt}: failed; retrying in 5 minutes")
             time.sleep(300)
         metrics = {k: round(v, 4) for k, v in result.items() if k in METRIC_KEYS and isinstance(v, float)}
-        self.log(f"eval {label} (unseen split, not shown to the editor): {metrics or result.get('error')}; "
-                 f"{time.time() - t0:.0f} s, waited {waited:.0f} s")
+        self.score_log(f"{label} {name}: {metrics or result.get('error')}; {time.time() - t0:.0f} s, "
+                       f"waited {waited:.0f} s")
         return result
 
     def handle(self, answer, turn):
@@ -453,6 +475,7 @@ def create(args):
     os.makedirs(os.path.join(run_dir, "work"), exist_ok=True)
     os.makedirs(os.path.join(run_dir, "notices"), exist_ok=True)
     stats = json.load(open(os.path.join(task_dir, "practice", "stats.json")))
+    split = json.load(open(os.path.join(task_dir, "practice", "split.json")))
     task = json.load(open(os.path.join(task_dir, "task.json")))
     values = {"budget": args.budget, "max_runs": args.max_runs, "timeout": args.timeout, "mem_gb": args.mem_gb,
               "n_cat": stats["categories"], "n_sk": f"{stats['sketches']:,}", "n_ph": f"{stats['photos']:,}",
@@ -461,8 +484,8 @@ def create(args):
               "img_sk": "x".join(map(str, stats["image_size"]["sketch"])),
               "img_ph": "x".join(map(str, stats["image_size"]["photo"])),
               "n_unseen": len(task["unseen_categories"]), "n_unseen_sk": f"{task['unseen_sketches']:,}",
-              "n_unseen_ph": f"{task['unseen_photos']:,}", "n_holdout": min(21, stats["categories"] // 5),
-              "n_diag": stats["categories"] - min(21, stats["categories"] // 5),
+              "n_unseen_ph": f"{task['unseen_photos']:,}", "n_holdout": len(split["validation"]),
+              "n_diag": len(split["diagnosis"]), "validation_list": ", ".join(split["validation"]),
               "work_quota_gb": f"{args.work_quota_gb:g}", "pass_gb": f"{args.pass_gb:g}",
               "output_rule": (f"output is cut at {args.max_output_chars:,} characters" if args.max_output_chars
                               else "its whole printed output is returned to you, uncut")}
@@ -602,7 +625,8 @@ def main():
     p.add_argument("--gpu", default="0")
     p.add_argument("--no-explain", dest="explain", action="store_false",
                    help="leave out the EXPLAIN EVERY STEP paragraph and its enforcement")
-    p.add_argument("--checkpoints", default="10,25", help="pass counts at which the edit is copied and evaluated")
+    p.add_argument("--checkpoints", default="10,20,30,40",
+                   help="pass counts at which the edit is copied and scored on the test and validation splits")
     p.add_argument("--no-eval-checkpoints", dest="eval_checkpoints", action="store_false",
                    help="snapshot checkpoints without evaluating them (evaluate later with eval/evaluate_edit.py)")
     p.add_argument("--min-free-ram-gb", type=float, default=8.0,

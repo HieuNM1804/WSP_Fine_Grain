@@ -9,7 +9,7 @@ import sys
 import traceback
 
 proto_out = os.fdopen(os.dup(1), "w")
-_sink = os.open("/tmp/kernel_fd.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+_sink = os.open(f"/tmp/wsp_kernel_fd_{os.getuid()}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 os.dup2(_sink, 1)  # C-level writes to fd 1/2 must not corrupt the protocol
 os.dup2(_sink, 2)
 sys.stdout = io.TextIOWrapper(os.fdopen(os.dup(_sink), "wb"), write_through=True)

@@ -9,13 +9,17 @@ Two isolation modes, chosen by --sandbox (recorded in the run's config.json and 
   bwrap  bubblewrap with --unshare-all: no network, only the folders above (and /usr) are visible.
   plain  for hosts where unprivileged namespaces are unavailable (some Kaggle images): a plain subprocess with a
          cleared environment, CUDA hidden, and /model, /practice, /work, /opt/kernel created as symlinks at the
-         filesystem root (needs root; one plain-mode run per machine at a time). /practice links only the seen
-         categories, but the process could still read other paths or reach the network: like the rules of Exp 8
-         that cannot be enforced technically, the prompt forbids it and tool_calls.jsonl records every cell.
+         filesystem root (needs root; one plain-mode run per machine at a time). Started as root, the kernel drops to
+         an unprivileged user (WSP_KERNEL_USER, default "nobody") that owns /work, so it cannot read root-only
+         folders: the evaluation scores (wsp_fg/eval/<run>, mode 0700), the snapshots and the logs under /root.
+         /practice links only the seen categories, but world-readable paths (such as the dataset mount) stay
+         readable: like the rules of Exp 8 that cannot be enforced technically, the prompt forbids reading them and
+         tool_calls.jsonl records every cell.
   auto   bwrap if a probe run succeeds, else plain.
 """
 import json
 import os
+import pwd
 import resource
 import select
 import shutil
@@ -83,6 +87,22 @@ class Kernel:
         if mode not in ("bwrap", "plain"):
             raise ValueError(f"unknown sandbox mode {mode!r}")
         self.mode = mode
+        self.user = None  # (uid, gid) the plain-mode kernel runs as
+        if mode == "plain" and os.geteuid() == 0:
+            entry = pwd.getpwnam(os.environ.get("WSP_KERNEL_USER", "nobody"))
+            self.user = (entry.pw_uid, entry.pw_gid)
+
+    def fix_ownership(self):
+        """Give the unprivileged kernel user /work and everything in it (forward passes write there as root)."""
+        if not self.user:
+            return
+        for root, dirs, files in os.walk(self.work_dir):
+            for name in dirs + files:
+                try:
+                    os.lchown(os.path.join(root, name), *self.user)
+                except OSError:
+                    pass
+        os.lchown(self.work_dir, *self.user)
 
     # ------------------------------------------------------------------ commands
     def _env(self):
@@ -93,8 +113,9 @@ class Kernel:
         cmd, python = _bwrap_base()
         cmd += ["--ro-bind", os.path.join(HERE, "sandbox_lib"), "/opt/kernel",
                 "--ro-bind", os.path.join(ROOT, "model"), "/model", "--dir", "/practice"]
-        for name in ("index.jsonl", "categories.json", "stats.json"):
-            cmd += ["--ro-bind", os.path.join(self.practice_dir, name), f"/practice/{name}"]
+        for name in ("index.jsonl", "categories.json", "stats.json", "split.json"):
+            if os.path.exists(os.path.join(self.practice_dir, name)):
+                cmd += ["--ro-bind", os.path.join(self.practice_dir, name), f"/practice/{name}"]
         for mode in ("sketch", "photo"):
             for category in self.categories:
                 cmd += ["--ro-bind", os.path.join(self.dataset_root, mode, category), f"/practice/{mode}/{category}"]
@@ -107,9 +128,9 @@ class Kernel:
         """<run>/practice_view: the practice index files and links to the seen category folders only."""
         view = os.path.join(os.path.dirname(self.work_dir), "practice_view")
         os.makedirs(view, exist_ok=True)
-        for name in ("index.jsonl", "categories.json", "stats.json"):
+        for name in ("index.jsonl", "categories.json", "stats.json", "split.json"):
             dst = os.path.join(view, name)
-            if not os.path.lexists(dst):
+            if not os.path.lexists(dst) and os.path.exists(os.path.join(self.practice_dir, name)):
                 os.symlink(os.path.join(self.practice_dir, name), dst)
         for mode in ("sketch", "photo"):
             os.makedirs(os.path.join(view, mode), exist_ok=True)
@@ -143,6 +164,10 @@ class Kernel:
     def _limits(self):
         resource.setrlimit(resource.RLIMIT_AS, (self.mem, self.mem))
         protect_others()
+        if self.mode == "plain" and self.user:
+            os.setgroups([])
+            os.setgid(self.user[1])
+            os.setuid(self.user[0])
 
     # ------------------------------------------------------------------ lifecycle
     def start(self):
@@ -151,6 +176,7 @@ class Kernel:
             cmd, kwargs = self._bwrap_cmd(), {}
         else:
             self._plain_links()
+            self.fix_ownership()
             cmd = [os.path.realpath(SANDBOX_PYTHON), "-I", "/opt/kernel/kernel.py"]
             kwargs = {"cwd": "/work", "env": self._env()}
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

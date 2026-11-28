@@ -41,7 +41,8 @@ sys.path.insert(0, str(REPO / "wsp_fg" / "harness"))
 from bridge import Bridge, BridgeError  # noqa: E402
 
 REMOTE_REPO = os.environ.get("WSP_REMOTE_REPO", "/kaggle/working/WSP_Fine_Grain")
-REMOTE_RUNS = os.environ.get("WSP_REMOTE_RUNS", "/root/wsp_runs")
+REMOTE_RUNS = os.environ.get("WSP_REMOTE_RUNS", "/wsp/runs")  # reachable by the unprivileged kernel user
+REMOTE_LOGS = "/root/wsp_logs"                                  # root-only: driver output, setup, baseline
 SNAPSHOTS = os.environ.get("WSP_REMOTE_SNAPSHOTS", "/kaggle/working/wsp_snapshots")
 DATA = os.environ.get("WSP_DATA", "/kaggle/input/datasets/b20dccn616nguynhutun/sketchy-fg")
 LOCAL_RUNS = REPO / "wsp_fg" / "runs_local"
@@ -216,18 +217,20 @@ def cmd_setup(b, _args):
 
 
 def cmd_baseline(b, args):
-    run_script(b, "baseline", f"CUDA_VISIBLE_DEVICES={args.gpu} {sys_python(b)} wsp_fg/eval/evaluate_edit.py "
-                              f"--original --workers 8")
+    for split in ("test", "val"):
+        run_script(b, f"baseline-{split}", f"CUDA_VISIBLE_DEVICES={args.gpu} {sys_python(b)} "
+                                           f"wsp_fg/eval/evaluate_edit.py --original --split {split} --workers 8")
+    print_scores(b, None)
 
 
 def launch(b, name, driver_args):
     run = remote_run(name)
     env = {"WSP_BACKEND": "relay", "WSP_SNAPSHOT_DIR": SNAPSHOTS}
-    pid = b.spawn(["bash", "wsp_fg/run_kaggle.sh", *driver_args], f"{REMOTE_RUNS}/{name}.out", REMOTE_REPO, env)
+    pid = b.spawn(["bash", "wsp_fg/run_kaggle.sh", *driver_args], f"{REMOTE_LOGS}/{name}.out", REMOTE_REPO, env)
     local = LOCAL_RUNS / name
     local.mkdir(parents=True, exist_ok=True)
     (local / "remote.json").write_text(json.dumps({"name": name, "remote_run": run, "pid": pid}, indent=1))
-    say(f"driver started on Kaggle: {run} (pid {pid}); log {REMOTE_RUNS}/{name}.out")
+    say(f"driver started on Kaggle: {run} (pid {pid}); log {REMOTE_LOGS}/{name}.out")
 
 
 def cmd_start(b, args):
@@ -325,8 +328,41 @@ def answer(b, name, key):
     b.upload(resp_local.read_bytes(), f"{remote_run(name)}/relay/resp_{key}.json")
 
 
+def scores(b, name):
+    """{label: {"test": metrics, "val": metrics}} of a run (or of the unedited model when name is None)."""
+    return b.run_json(f"""
+        import glob, json, os
+        base = {REMOTE_REPO + '/wsp_fg/eval/'!r}
+        name = {name!r}
+        if name is None:
+            paths = [(p, "unedited") for p in glob.glob(base + "unedited_*/result.json")]
+        else:
+            paths = [(p, os.path.basename(p)[:-5]) for p in glob.glob(base + name + "/*.json")]
+        out = {{}}
+        for p, label in sorted(paths):
+            r = json.load(open(p))
+            split = "val" if r.get("split") == "val" or label.endswith("_val") or p.endswith("_val/result.json")                 else "test"
+            label = label[:-4] if label.endswith("_val") else label
+            out.setdefault(label, {{}})[split] = {{k: round(r[k], 4) for k in ("acc@1", "acc@5", "mrr") if k in r}}
+        return out
+    """)
+
+
+def print_scores(b, name, only=None):
+    table = scores(b, name)
+    for label in sorted(table, key=lambda l: (l != "unedited", l)):
+        if only is not None and label not in only:
+            continue
+        row = table[label]
+        cells = [f"{split} " + " ".join(f"{k} {v:.4f}" for k, v in row[split].items())
+                 for split in ("val", "test") if split in row]
+        print(f"  [{label}] " + " | ".join(cells), flush=True)
+    return table
+
+
 def serve(b, name):
     ensure_auth()
+    seen_scores = set(scores(b, name))
     say(f"serving editor turns of {name} (Ctrl+C to detach; the run waits on Kaggle until you serve again)")
     last = None
     while True:
@@ -336,6 +372,14 @@ def serve(b, name):
                 answer(b, name, key)
             if st["pending"]:
                 continue
+            current = scores(b, name)
+            fresh = [l for l, row in current.items() if l not in seen_scores and len(row) == 2]
+            if fresh:
+                say("checkpoint scores (validation = 21 held-out seen classes, test = 21 unseen classes; never shown "
+                    "to the editor):")
+                print_scores(b, None)
+                print_scores(b, name, only=fresh)
+                seen_scores.update(fresh)
             s = st["state"]
             line = f"turn {s.get('turn')}, passes {s.get('passes')}/{s.get('budget')}, python runs {s.get('runs')}"
             if line != last:
@@ -385,17 +429,10 @@ def cmd_serve(b, args):
 def cmd_status(b, args):
     st = remote_state(b, args.run)
     print(json.dumps(st, indent=1))
-    text, _, size = b.read_from(f"{REMOTE_RUNS}/{args.run}.out", 0, 2_000_000)
+    print_scores(b, args.run)
+    text, _, size = b.read_from(f"{REMOTE_LOGS}/{args.run}.out", 0, 2_000_000)
     print("".join(text.splitlines(True)[-25:]))
-    evals = b.run_json(f"""
-        import glob, json, os
-        out = {{}}
-        for p in sorted(glob.glob({REMOTE_REPO + '/wsp_fg/eval/' + args.run + '/*.json'!r})):
-            r = json.load(open(p))
-            out[os.path.basename(p)[:-5]] = {{k: round(r[k], 4) for k in ("acc@1", "acc@5", "mrr") if k in r}}
-        return out
-    """)
-    print("unseen evaluations (hidden from the editor):", json.dumps(evals))
+
 
 
 def cmd_fetch(b, args):
@@ -424,7 +461,7 @@ def main():
     s.add_argument("--gpu", default="0")
     s = sub.add_parser("start")
     s.add_argument("--budget", type=int, default=50)
-    s.add_argument("--checkpoints", default="10,25")
+    s.add_argument("--checkpoints", default="10,20,30,40")
     s.add_argument("--gpu", default="0")
     s.add_argument("--model", default="claude-opus-5-5")
     s.add_argument("--effort", default="xhigh")

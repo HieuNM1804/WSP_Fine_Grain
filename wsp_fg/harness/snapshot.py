@@ -35,7 +35,8 @@ def _keep(rel):
 def save(run_dir, target_dir):
     run_dir = os.path.abspath(run_dir)
     name = os.path.basename(run_dir)
-    os.makedirs(target_dir, exist_ok=True)
+    os.makedirs(target_dir, mode=0o700, exist_ok=True)
+    os.chmod(target_dir, 0o700)  # snapshots hold the evaluation scores: not readable by the editor's kernel
     final = os.path.join(target_dir, f"{name}.tar.gz")
     tmp = final + ".part"
     with tarfile.open(tmp, "w:gz", compresslevel=1) as tar:

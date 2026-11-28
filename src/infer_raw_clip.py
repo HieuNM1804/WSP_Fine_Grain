@@ -203,10 +203,17 @@ def _loader(dataset, args, device):
     )
 
 
-def evaluate_fine_grained(clip_model, args, device):
+def evaluate_fine_grained(clip_model, args, device, categories=None):
+    """FG evaluation on the unseen categories, or on an explicit list of categories of the dataset (for example a
+    held-out validation set of seen categories) with the same protocol."""
     index = FineGrainedIndex(
         args.root, args.dataset, validate_counts=args.validate_counts
     )
+    if categories is not None:
+        unknown = sorted(set(categories) - set(index.categories))
+        if unknown or not categories:
+            raise RuntimeError(f"Unknown evaluation categories: {unknown}")
+        index.unseen_categories = sorted(categories)
     sketch_set = FineGrainedValidDataset(args, index, modality="sketch")
     photo_set = FineGrainedValidDataset(args, index, modality="photo")
     print(

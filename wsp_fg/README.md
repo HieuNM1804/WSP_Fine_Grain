@@ -50,7 +50,7 @@ python wsp_fg/local/relay.py resume --run <name>        # restart the driver (fr
 python wsp_fg/local/relay.py fetch --run <name> [--snapshot]   # results to wsp_fg/runs_local/<name>/fetched/
 ```
 
-While nobody serves, the driver simply waits for the reply; nothing is lost. Runs live in `/root/wsp_runs/` and
+While nobody serves, the driver simply waits for the reply; nothing is lost. Runs live in `/wsp/runs/` and
 snapshots in `/kaggle/working/wsp_snapshots/`; `fetch --snapshot` brings a resumable copy to your machine.
 
 ## Run on Kaggle with Internet on
@@ -60,7 +60,7 @@ Open [`../kaggle.ipynb`](../kaggle.ipynb) in a Kaggle GPU notebook with Internet
 Add the Kaggle secret `CLAUDE_CODE_OAUTH_TOKEN` (create it locally with `claude setup-token`) or `ANTHROPIC_API_KEY`;
 add `GITHUB_TOKEN` only to publish results. Then run the cells in order:
 
-1. clone or update this repository in `/root/wsp/WSP_Fine_Grain`;
+1. clone or update this repository in `/kaggle/working/WSP_Fine_Grain`;
 2. `setup_kaggle.sh`: bubblewrap if the container allows it, the Claude Code CLI in `.kaggle-tools/`, `ViT-B-32.pt`
    (SHA-256 checked), `prepare.py` (exports `model/`, writes `tasks/sketchy_fg/practice/` and `task.json`, checks the
    official Sketchy Basic counts) and the unit tests;
@@ -127,9 +127,17 @@ edited - original in acc@1, acc@5 and mrr with standard errors over queries and 
 embeddings, ln_post features, optional residual/MLP activations, `per_query.csv` (rank and top-1 photo per model) and
 `per_category.csv`. `read` and `stats` are unchanged from WSP, with the FG selection keys.
 
-**Checkpoints.** When pass 10 and 25 complete, the edit that pass measured is copied to `checkpoints/pass_0kk/` and
-scored on the unseen split (`eval/<run>/pass_0kk.json`); the submitted edit is scored as `eval/<run>/final.json`. None
-of these scores is shown to the editor.
+**Checkpoints and scores.** The practice categories are split once by `prepare.py` into 83 diagnosis and 21 held-out
+validation categories (`practice/split.json`, a fixed hash rule, given to the editor in the prompt). When pass 10, 20,
+30 and 40 complete, the edit that pass measured is copied to `checkpoints/pass_0kk/` and scored with the evaluation
+protocol on the **validation** split (21 seen categories, `eval/<run>/pass_0kk_val.json`) and on the **test** split (21
+unseen categories, `eval/<run>/pass_0kk.json`); the submitted edit after pass 50 is scored as `final` and
+`final_val`. `relay.py serve` prints each new pair of scores in your terminal, next to the unedited baselines.
+
+None of these scores reaches the editor: the evaluations run as separate GPU jobs, their results are written only to
+`wsp_fg/eval/<run>/` (mode 0700, with `scores.log`), never to the run folder, its logs or the messages, and in plain
+sandbox mode the kernel runs as an unprivileged user that cannot read root-only folders (the scores, the snapshots,
+the logs under `/root`).
 
 **Rules that cannot be enforced technically** (stated in the prompt, as in Exp 8): no training or iterative fitting
 into weights; no simulating the encoder in the kernel, including scoring transformed embeddings in place of a forward
