@@ -29,7 +29,7 @@ SKIP_DIRS = {"agent_cwd", "practice_view", "claude_config"}
 
 def _keep(rel):
     top = rel.split("/", 1)[0]
-    return top not in SKIP_DIRS and not FWD_ARRAY.match(rel) and not rel.endswith(".kernel_pid")
+    return top not in SKIP_DIRS and not FWD_ARRAY.match(rel) and not rel.endswith((".kernel_pid", ".driver_pid"))
 
 
 def save(run_dir, target_dir):

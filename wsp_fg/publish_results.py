@@ -56,7 +56,8 @@ def source_revision():
     try:
         return git("rev-parse", "HEAD")
     except (OSError, subprocess.CalledProcessError):
-        return None
+        stamp = ROOT / ".source_commit"  # written by wsp_fg/local/relay.py push (a git archive has no .git)
+        return stamp.read_text().strip() if stamp.is_file() else None
 
 
 def summarize(run):

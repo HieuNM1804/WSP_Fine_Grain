@@ -36,6 +36,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
 import backend_claude  # noqa: E402
+import backend_relay  # noqa: E402
 import common  # noqa: E402
 import resources  # noqa: E402
 import snapshot  # noqa: E402
@@ -43,7 +44,7 @@ from kernel_client import Kernel  # noqa: E402
 from publish_results import archive_run, source_revision  # noqa: E402
 
 GPU_PYTHON = os.environ.get("WSP_GPU_PYTHON", sys.executable)
-BACKENDS = {"claude-code": backend_claude}
+BACKENDS = {"claude-code": backend_claude, "relay": backend_relay}
 PROMPT_VERSION = "fg-v1"
 METRIC_KEYS = ("acc@1", "acc@5", "acc@10", "mrr", "mean_rank")
 BLOCK_RE = re.compile(r"```(python|forward)[ \t]*\n(.*?)```", re.S)
@@ -623,6 +624,8 @@ def main():
         old, new = extend(run_dir, args.extend_budget,
                           [int(x) for x in args.add_checkpoints.split(",") if x.strip()])
     run = Run(run_dir)
+    with open(os.path.join(run_dir, ".driver_pid"), "w") as f:
+        f.write(str(os.getpid()))
     if args.resume and args.extend_budget:
         run.log(f"budget extended from {old} to {new} passes (note delivered with the next message)")
     run.log(f"start: {run.cfg['model']} effort {run.cfg['effort']}, budget {run.cfg['budget']}, "

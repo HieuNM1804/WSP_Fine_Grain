@@ -6,6 +6,7 @@ __pycache__/
 .vscode/
 .jupyter-agent-bridge/
 .colab_bridge/
+/wheels/
 .kaggle-tools/
 node_modules/
 
@@ -30,6 +31,8 @@ raw_clip_results/
 # WSP-FG generated files (rebuilt by wsp_fg/prepare.py or written by runs)
 /wsp_fg/model/
 /wsp_fg/runs/
+/wsp_fg/runs_local/
+.source_commit
 /wsp_fg/tasks/*/task.json
 /wsp_fg/tasks/*/practice/
 /wsp_fg/eval/*

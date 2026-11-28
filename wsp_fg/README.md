@@ -21,7 +21,39 @@ The task prompt is [tasks/sketchy_fg/message.txt](tasks/sketchy_fg/message.txt) 
 rules of the WSP `sbir-v3` prompt (itself Exp 8's v3), with EXPLAIN EVERY STEP from turn 1, and replaces the goal,
 background, data, metric and pass descriptions with instance-level ones.
 
-## Run on Kaggle
+## Run on Kaggle with Internet off (editor on your machine)
+
+When the Kaggle session has no Internet, neither the code transfer nor the editor's API calls can start from Kaggle.
+The VS Code notebook bridge (extension `local-datamate.colab-bridge`, a file queue in `.colab_bridge/`) still reaches
+the kernel, so the work is split: **Kaggle** runs the driver (`--backend relay`), the sandbox kernel, the forward
+passes, the evaluations and the snapshots; **your machine** runs only the editor. For every turn
+`wsp_fg/local/relay.py` fetches the prompt, calls Claude Code here through `harness/backend_claude.py` (a new session
+with its own state folder `wsp_fg/runs_local/<run>/claude_config`, tools off, the neutral system prompt) and sends the
+reply and its raw event stream back, so the turn records and the tool-free audit on Kaggle are those of the real call.
+
+Keep VS Code open with `kaggle.ipynb` connected to the Kaggle kernel and do not run long cells in it while a run is
+served (the bridge needs an idle kernel; busy jobs are retried). Run the serving commands from your own terminal, not
+from inside another Claude Code session. The token comes from `claude setup-token` (environment variable
+`CLAUDE_CODE_OAUTH_TOKEN`, or a hidden prompt); it stays on your machine.
+
+```bash
+python wsp_fg/local/relay.py check        # bridge, kernel, GPUs, dataset, code version on Kaggle
+python wsp_fg/local/relay.py push         # HEAD (git archive) -> /kaggle/working/WSP_Fine_Grain, SHA-256 checked
+python wsp_fg/local/relay.py weights      # ViT-B-32.pt: a copy in /kaggle/input, else upload ~/.cache/clip/ViT-B-32.pt
+python wsp_fg/local/relay.py deps         # only if setup reports missing packages (wheels downloaded here)
+python wsp_fg/local/relay.py setup        # setup_kaggle.sh: practice split, tests
+python wsp_fg/local/relay.py baseline     # unedited model on the unseen split
+python wsp_fg/local/relay.py start --budget 50          # launch on Kaggle and serve the editor turns
+python wsp_fg/local/relay.py status --run <name>
+python wsp_fg/local/relay.py serve --run <name>         # re-attach after Ctrl+C or a lost connection
+python wsp_fg/local/relay.py resume --run <name>        # restart the driver (from its snapshot in a new session)
+python wsp_fg/local/relay.py fetch --run <name> [--snapshot]   # results to wsp_fg/runs_local/<name>/fetched/
+```
+
+While nobody serves, the driver simply waits for the reply; nothing is lost. Runs live in `/root/wsp_runs/` and
+snapshots in `/kaggle/working/wsp_snapshots/`; `fetch --snapshot` brings a resumable copy to your machine.
+
+## Run on Kaggle with Internet on
 
 Open [`../kaggle.ipynb`](../kaggle.ipynb) in a Kaggle GPU notebook with Internet on and the dataset
 `b20dccn616nguynhutun/sketchy-fg` attached (mounted at `/kaggle/input/datasets/b20dccn616nguynhutun/sketchy-fg`).

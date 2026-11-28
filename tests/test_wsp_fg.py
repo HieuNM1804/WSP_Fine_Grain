@@ -126,5 +126,37 @@ class SnapshotTests(unittest.TestCase):
             self.assertTrue(any(f.endswith("_restored.txt") for f in os.listdir(restored / "notices")))
 
 
+class RelayBackendTests(unittest.TestCase):
+    def test_request_and_response_round_trip(self):
+        import threading
+        import backend_relay
+        backend_relay.POLL_S = 0.05
+        with tempfile.TemporaryDirectory() as directory:
+            turn_dir = Path(directory) / "run" / "turns" / "t001"
+            relay = Path(directory) / "run" / "relay"
+
+            def local_side():
+                for _ in range(200):
+                    reqs = list(relay.glob("req_*.json")) if relay.is_dir() else []
+                    if reqs:
+                        req = json.loads(reqs[0].read_text())
+                        record = {"ok": True, "answer": "hello " + req["prompt"], "audit": {"tool_free": True},
+                                  "refused": False, "session": req["session_id"], "wall_s": 1.0}
+                        resp = {"key": req["key"], "record": record, "files": {"events.jsonl": "{}\n"},
+                                "host": "local relay"}
+                        (relay / f"resp_{req['key']}.json").write_text(json.dumps(resp))
+                        return
+                    threading.Event().wait(0.05)
+
+            worker = threading.Thread(target=local_side)
+            worker.start()
+            rec = backend_relay.call("world", "sid-1", False, str(turn_dir), "m", "xhigh", "Answer.", timeout=5)
+            worker.join()
+            self.assertEqual(rec["answer"], "hello world")
+            self.assertEqual((turn_dir / "answer.md").read_text(), "hello world")
+            self.assertEqual((turn_dir / "events.jsonl").read_text(), "{}\n")
+            self.assertEqual(json.loads((turn_dir / "run.json").read_text())["relay"]["key"], "t001_1")
+
+
 if __name__ == "__main__":
     unittest.main()

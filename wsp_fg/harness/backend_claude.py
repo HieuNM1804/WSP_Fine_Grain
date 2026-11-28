@@ -25,9 +25,18 @@ import time
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-_LOCAL = os.path.join(os.path.dirname(os.path.dirname(HERE)), ".kaggle-tools", "node_modules", ".bin", "claude")
+_CANDIDATES = [
+    os.path.join(os.path.dirname(os.path.dirname(HERE)), ".kaggle-tools", "node_modules", ".bin", "claude"),
+    os.path.expanduser("~/.local/bin/claude"),
+]
+if os.name == "nt":  # the native binary behind the npm shim (calling claude.cmd would re-quote arguments via cmd.exe)
+    _CANDIDATES.insert(0, os.path.join(os.environ.get("APPDATA", ""), "npm", "node_modules", "@anthropic-ai",
+                                       "claude-code", "bin", "claude.exe"))
 CLAUDE = os.environ.get("WSP_CLAUDE_BIN") or next(
-    (c for c in (_LOCAL, os.path.expanduser("~/.local/bin/claude")) if os.path.exists(c)), shutil.which("claude") or "claude")
+    (c for c in _CANDIDATES if os.path.isfile(c)), shutil.which("claude") or "claude")
+# Environment variables passed to the editor's CLI: authentication and networking only, nothing that could carry
+# another Claude Code session's state (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, SSE ports, ...).
+_KEEP_CLAUDE_VARS = {"CLAUDE_CODE_OAUTH_TOKEN"}
 
 
 def new_session_id():
@@ -93,7 +102,8 @@ def call(prompt, session_id, resume, turn_dir, model, effort, instructions, time
     # Claude Code use on this machine can reach the editor, and its sessions are not visible to anything else.
     config_dir = os.path.join(run_dir, "claude_config")
     os.makedirs(config_dir, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"))}
+    env = {k: v for k, v in os.environ.items()
+           if k in _KEEP_CLAUDE_VARS or not k.startswith(("CLAUDECODE", "CLAUDE_CODE", "CLAUDE_CONFIG", "MCP_"))}
     env.update(CLAUDE_CONFIG_DIR=config_dir, DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     waits = []
     record = None
@@ -103,7 +113,8 @@ def call(prompt, session_id, resume, turn_dir, model, effort, instructions, time
         cmd = build_cmd(session_id, resume, model, effort, instructions, autocompact)
         t0 = time.time()
         try:
-            p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
+            p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout, cwd=cwd, env=env)
             rc, out, err = p.returncode, p.stdout, p.stderr
         except subprocess.TimeoutExpired as exc:
             rc, out, err = -9, (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or ""), \
@@ -115,9 +126,9 @@ def call(prompt, session_id, resume, turn_dir, model, effort, instructions, time
                 events.append(json.loads(line))
             except json.JSONDecodeError:
                 pass
-        with open(os.path.join(turn_dir, "events.jsonl"), "w") as f:
+        with open(os.path.join(turn_dir, "events.jsonl"), "w", encoding="utf-8") as f:
             f.write(out)
-        with open(os.path.join(turn_dir, "stderr.log"), "w") as f:
+        with open(os.path.join(turn_dir, "stderr.log"), "w", encoding="utf-8") as f:
             f.write(err)
         a = audit(events)
         result = next((e for e in reversed(events) if e.get("type") == "result"), None)
@@ -137,9 +148,9 @@ def call(prompt, session_id, resume, turn_dir, model, effort, instructions, time
         if attempt < retries:
             time.sleep(wait)
     if record["ok"]:
-        with open(os.path.join(turn_dir, "answer.md"), "w") as f:
+        with open(os.path.join(turn_dir, "answer.md"), "w", encoding="utf-8") as f:
             f.write(answer)
     record["answer"] = answer
-    with open(os.path.join(turn_dir, "run.json"), "w") as f:
+    with open(os.path.join(turn_dir, "run.json"), "w", encoding="utf-8") as f:
         json.dump({k: v for k, v in record.items() if k != "answer"}, f, indent=1)
     return record
