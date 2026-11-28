@@ -132,7 +132,10 @@ validation categories (`practice/split.json`, a fixed hash rule, given to the ed
 30 and 40 complete, the edit that pass measured is copied to `checkpoints/pass_0kk/` and scored with the evaluation
 protocol on the **validation** split (21 seen categories, `eval/<run>/pass_0kk_val.json`) and on the **test** split (21
 unseen categories, `eval/<run>/pass_0kk.json`); the submitted edit after pass 50 is scored as `final` and
-`final_val`. `relay.py serve` prints each new pair of scores in your terminal, next to the unedited baselines.
+`final_val`. `relay.py serve` prints each new pair of scores in your terminal, next to the unedited baselines. With each pair it prints
+the editor's token use and cost up to that checkpoint (`harness/costs.py`: the CLI's `total_cost_usd` per call, and an
+estimate from the token counts at list prices as a cross-check; also in `eval/<run>/<label>_cost.json`), and after every
+turn the running total.
 
 None of these scores reaches the editor: the evaluations run as separate GPU jobs, their results are written only to
 `wsp_fg/eval/<run>/` (mode 0700, with `scores.log`), never to the run folder, its logs or the messages, and in plain

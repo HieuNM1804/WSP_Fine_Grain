@@ -354,8 +354,12 @@ def answer(b, name, key):
                        encoding="utf-8")
         tmp.replace(resp_local)
         usage = ((record.get("audit") or {}).get("result") or {}).get("usage") or {}
+        import costs
+        total = costs.summarize(str(local / "turns"), req["model"])
+        cost = ((record.get("audit") or {}).get("result") or {}).get("total_cost_usd")
         say(f"{req['turn']}: reply ok={record['ok']} tool_free={record['audit']['tool_free']} "
-            f"{record['wall_s']} s, output tokens {usage.get('output_tokens')}")
+            f"{record['wall_s']} s, output tokens {usage.get('output_tokens')}, turn cost "
+            f"${cost if cost is not None else 0:.3f}; run so far ${total['cost_usd']:.2f}")
     b.upload(resp_local.read_bytes(), f"{remote_run(name)}/relay/resp_{key}.json")
 
 
@@ -372,6 +376,13 @@ def scores(b, name):
         out = {{}}
         for p, label in sorted(paths):
             r = json.load(open(p))
+            if label.endswith("_cost"):
+                t = r["tokens"]
+                out.setdefault(label[:-5], {{}})["cost"] = {{
+                    "usd": r["cost_usd"], "estimate_usd": r["cost_estimate_usd"], "calls": r["editor_calls"],
+                    "input": t["input_all"], "cache_read": t["cache_read"], "output": t["output"],
+                    "thinking": t["thinking"], "passes": r.get("passes")}}
+                continue
             split = "val" if r.get("split") == "val" or label.endswith("_val") or p.endswith("_val/result.json")                 else "test"
             label = label[:-4] if label.endswith("_val") else label
             out.setdefault(label, {{}})[split] = {{k: round(r[k], 4) for k in ("acc@1", "acc@5", "mrr") if k in r}}
@@ -388,7 +399,29 @@ def print_scores(b, name, only=None):
         cells = [f"{split} " + " ".join(f"{k} {v:.4f}" for k, v in row[split].items())
                  for split in ("val", "test") if split in row]
         print(f"  [{label}] " + " | ".join(cells), flush=True)
+        if "cost" in row:
+            c = row["cost"]
+            print(f"  [{label}] editor use up to here: {c['calls']} calls, input {c['input']:,} tokens "
+                  f"(cache read {c['cache_read']:,}), output {c['output']:,} (thinking {c['thinking']:,}), "
+                  f"cost ${c['usd']:.2f} (token estimate ${c['estimate_usd']:.2f})", flush=True)
     return table
+
+
+def print_local_cost(b, name, label):
+    """Editor tokens and cost up to the turn of a checkpoint, from the turn records kept on this machine."""
+    import costs
+    run = remote_run(name)
+    info = b.run_json(f"""
+        import json, os
+        run = {run!r}
+        path = os.path.join(run, "checkpoints", {label!r}, "info.json")
+        cfg = json.load(open(os.path.join(run, "config.json")))
+        turn = json.load(open(path))["turn"] if os.path.isfile(path) else json.load(open(os.path.join(run, "state.json")))["turn"]
+        return {{"turn": turn, "model": cfg["model"]}}
+    """)
+    s = costs.summarize(str(LOCAL_RUNS / name / "turns"), info["model"], upto_turn=info["turn"])
+    print(f"  [{label}] editor use up to turn {info['turn']}: {costs.describe(s)}", flush=True)
+    (LOCAL_RUNS / name / f"{label}_cost.json").write_text(json.dumps(s, indent=1), encoding="utf-8")
 
 
 def serve(b, name):
@@ -404,12 +437,15 @@ def serve(b, name):
             if st["pending"]:
                 continue
             current = scores(b, name)
-            fresh = [l for l, row in current.items() if l not in seen_scores and len(row) == 2]
+            fresh = [l for l, row in current.items() if l not in seen_scores and "val" in row and "test" in row]
             if fresh:
                 say("checkpoint scores (validation = 21 held-out seen classes, test = 21 unseen classes; never shown "
                     "to the editor):")
                 print_scores(b, None)
                 print_scores(b, name, only=fresh)
+                for label in fresh:
+                    if "cost" not in current[label]:
+                        print_local_cost(b, name, label)
                 seen_scores.update(fresh)
             s = st["state"]
             line = f"turn {s.get('turn')}, passes {s.get('passes')}/{s.get('budget')}, python runs {s.get('runs')}"
@@ -461,6 +497,11 @@ def cmd_status(b, args):
     st = remote_state(b, args.run)
     print(json.dumps(st, indent=1))
     print_scores(b, args.run)
+    import costs
+    model = json.loads((LOCAL_RUNS / args.run / "turns" / "t001" / "run.json").read_text(encoding="utf-8")).get(
+        "model", "claude-opus-5-5") if (LOCAL_RUNS / args.run / "turns" / "t001" / "run.json").is_file() \
+        else "claude-opus-5-5"
+    print("editor use so far:", costs.describe(costs.summarize(str(LOCAL_RUNS / args.run / "turns"), model)))
     text, _, size = b.read_from(f"{REMOTE_LOGS}/{args.run}.out", 0, 2_000_000)
     print("".join(text.splitlines(True)[-25:]))
 

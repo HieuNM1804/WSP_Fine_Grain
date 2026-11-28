@@ -83,7 +83,8 @@ def audit(events):
                     a["tool_blocks"].append(c.get("name"))
         elif e.get("type") == "result":
             a["result"] = {k: e.get(k) for k in ("subtype", "is_error", "num_turns", "session_id",
-                                                  "duration_ms", "stop_reason", "usage")}
+                                                  "duration_ms", "stop_reason", "usage", "total_cost_usd",
+                                                  "modelUsage")}
     init = a["init"] or {}
     a["compacted"] = any("compact" in k for k in a["event_types"])  # e.g. system/compact_boundary
     a["tool_free"] = bool(a["init"]) and not init.get("tools") and not init.get("mcp_servers") \

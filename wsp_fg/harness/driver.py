@@ -38,6 +38,7 @@ sys.path.insert(0, HERE)
 import backend_claude  # noqa: E402
 import backend_relay  # noqa: E402
 import common  # noqa: E402
+import costs  # noqa: E402
 import resources  # noqa: E402
 import snapshot  # noqa: E402
 from kernel_client import Kernel  # noqa: E402
@@ -299,6 +300,11 @@ class Run:
         results (eval/<run>/<label>.json and <label>_val.json) are never shown to the editor."""
         os.makedirs(self.eval_dir, mode=0o700, exist_ok=True)
         os.chmod(self.eval_dir, 0o700)
+        usage = costs.summarize(os.path.join(self.dir, "turns"), self.cfg["model"], upto_turn=self.state["turn"] + 1)
+        usage.update(label=label, passes=self.state["passes"], python_runs=self.state["runs"])
+        with open(os.path.join(self.eval_dir, f"{label}_cost.json"), "w") as f:
+            json.dump(usage, f, indent=1)
+        self.score_log(f"{label} editor use so far: {costs.describe(usage)}")
         results = {}
         for split, suffix in (("test", ""), ("val", "_val")):
             results[split] = self.evaluate_split(edit_dir, label, split, suffix)
