@@ -75,7 +75,8 @@ class Run:
         self.kernel = Kernel(self.work, os.path.join(self.task_dir, "practice"), self.task["root"], categories,
                              timeout=self.cfg["timeout"], mem_gb=self.cfg["mem_gb"],
                              min_free_ram_gb=self.cfg["min_free_ram_gb"], log=self.log,
-                             threads=self.cfg.get("kernel_threads", 8), mode=self.cfg.get("sandbox", "auto"))
+                             threads=self.cfg.get("kernel_threads", 8), mode=self.cfg.get("sandbox", "auto"),
+                             max_out=self.cfg.get("max_output_chars", 10_000))
         self.checkpoints = sorted(int(x) for x in str(self.cfg.get("checkpoints", "")).split(",") if x.strip())
         self.eval_dir = os.path.join(common.EVAL_DIR, os.path.basename(self.dir))
 
@@ -461,7 +462,9 @@ def create(args):
               "n_unseen": len(task["unseen_categories"]), "n_unseen_sk": f"{task['unseen_sketches']:,}",
               "n_unseen_ph": f"{task['unseen_photos']:,}", "n_holdout": min(21, stats["categories"] // 5),
               "n_diag": stats["categories"] - min(21, stats["categories"] // 5),
-              "work_quota_gb": f"{args.work_quota_gb:g}", "pass_gb": f"{args.pass_gb:g}"}
+              "work_quota_gb": f"{args.work_quota_gb:g}", "pass_gb": f"{args.pass_gb:g}",
+              "output_rule": (f"output is cut at {args.max_output_chars:,} characters" if args.max_output_chars
+                              else "its whole printed output is returned to you, uncut")}
     message = Template(open(os.path.join(task_dir, "message.txt")).read()).substitute(values)
     if not args.explain:
         message = message.replace(EXPLAIN + "\n\n", "")
@@ -473,6 +476,7 @@ def create(args):
            "max_turns": args.max_turns, "turn_timeout": args.turn_timeout, "forward_timeout": args.forward_timeout,
            "gpu": args.gpu, "explain": args.explain, "backend": args.backend, "prompt": PROMPT_VERSION,
            "sandbox": args.sandbox, "kernel_threads": args.kernel_threads,
+           "max_output_chars": args.max_output_chars,
            "snapshot_dir": os.path.abspath(args.snapshot_dir) if args.snapshot_dir else None,
            "snapshot_every": args.snapshot_every,
            "pass_gb": args.pass_gb, "autocompact": args.autocompact,
@@ -583,6 +587,8 @@ def main():
     p.add_argument("--sandbox", choices=("auto", "bwrap", "plain"), default="auto",
                    help="kernel isolation: bubblewrap, or a plain subprocess with /model, /practice, /work links")
     p.add_argument("--kernel-threads", type=int, default=8)
+    p.add_argument("--max-output-chars", type=int, default=0,
+                   help="cut a Python run's output at this many characters (0: never cut)")
     p.add_argument("--snapshot-dir", default=None,
                    help="write a resumable copy of the run here after every forward pass and every N turns")
     p.add_argument("--snapshot-every", type=int, default=10, help="turns between snapshots")

@@ -66,7 +66,7 @@ def bwrap_available():
 
 
 class Kernel:
-    def __init__(self, work_dir, practice_dir, dataset_root, categories, timeout=900, mem_gb=16, max_out=10_000,
+    def __init__(self, work_dir, practice_dir, dataset_root, categories, timeout=900, mem_gb=16, max_out=0,
                  threads=8, min_free_ram_gb=8.0, log=None, mode="auto"):
         self.work_dir = os.path.abspath(work_dir)
         self.practice_dir = os.path.abspath(practice_dir)
@@ -225,6 +225,6 @@ class Kernel:
             self.start()
             out = (out + "\n" + note).strip()
         out = ascii_only(out)
-        if len(out) > self.max_out:
+        if self.max_out and len(out) > self.max_out:  # 0: the whole output is returned
             out = out[:self.max_out] + f"\n[output cut at {self.max_out:,} characters]"
         return (out or "(no output)"), bool(note) or restarted_before, seconds
